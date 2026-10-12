@@ -460,3 +460,32 @@ class LaneDecomposedActorNetwork(nn.Module):
         }
 
         return q_total, q_components
+
+
+@torch.no_grad()
+def nonpositive_coupling(actor, self_fixed, self_var, neighbor_fixed, neighbor_var,
+                         neighbor_mask, local_config, valid=None):
+    was_training = actor.training
+    actor.eval()
+
+    if valid is None:
+        valid = torch.ones_like(local_config)
+
+    q_fixed = actor.alpha_fixed * actor.q_fixed(self_fixed, neighbor_fixed, neighbor_mask)
+    q_var = actor.alpha_var * actor.q_var(self_var, neighbor_var, neighbor_mask)
+    q_coupling = actor.alpha_interact * actor.q_interact(self_fixed, local_config)
+
+    k = local_config.shape[-1]
+    best = q_coupling.clone()
+    for m in range(2 ** k):
+        bits = torch.tensor([float((m >> j) & 1) for j in range(k)],
+                            dtype=local_config.dtype, device=local_config.device)
+        c = bits.expand_as(local_config) * valid + local_config * (1 - valid)
+        best = torch.maximum(best, actor.alpha_interact * actor.q_interact(self_fixed, c))
+
+    actor.train(was_training)
+
+    q_fixed_bar = q_fixed + best
+    q_coupling_bar = q_coupling - best
+
+    return q_fixed_bar, q_var, q_coupling_bar
